@@ -5,6 +5,7 @@ Parti (eseguibili singolarmente: python aggiorna_rischi.py sismica suolo idrogeo
   suolo    consumo di suolo per comune, serie storica - ISPRA / SNPA
   idrogeo  indicatori di pericolosità e rischio frane e alluvioni per comune
            (aree, popolazione, famiglie, edifici, imprese e beni culturali esposti) - ISPRA IdroGEO
+  rifiuti  produzione di rifiuti urbani e raccolta differenziata per comune, dal 2010 - ISPRA Catasto rifiuti
 
 Ogni parte riscrive i file solo se la fonte è cambiata (impronta SHA-256 in dati/stato.json).
 """
@@ -180,7 +181,40 @@ def idrogeo(stato: dict) -> None:
     print(f"idrogeo: {n} comuni, {len(campi)} indicatori")
 
 
-PARTI = {"sismica": sismica, "suolo": suolo, "idrogeo": idrogeo}
+
+# ------------------------------------------------------------ rifiuti e raccolta differenziata
+RIFIUTI = "https://www.catasto-rifiuti.isprambiente.it/get/getDettaglioComunale.csv.php?aa={anno}"
+
+
+def rifiuti(stato: dict) -> None:
+    st = stato.setdefault("rifiuti", {})
+    ultimo = date.today().year - 1
+    for anno in range(2010, ultimo + 1):
+        out = DATI / "rifiuti" / f"rifiuti_{anno}.csv"
+        if out.exists() and str(anno) in st and anno < ultimo - 1:
+            continue  # gli ultimi due anni si ricontrollano (ISPRA rivede i dati)
+        r = get(RIFIUTI.format(anno=anno), tentativi=2)
+        if r is None or len(r.content) < 10000:
+            continue
+        impronta = sha(r.content)
+        if out.exists() and st.get(str(anno), {}).get("sha256") == impronta:
+            continue
+        t = r.content.decode("cp1252", errors="replace")
+        righe = [x for x in csv.reader(io.StringIO(t), delimiter=";") if any(c.strip() for c in x)]
+        i_h = next(i for i, x in enumerate(righe) if x and x[0].strip().lower().startswith("istat"))
+        head = [re.sub(r"[^a-z0-9]+", "_", re.sub(r"\(\d+\)", "", h).strip().lower()).strip("_") for h in righe[i_h]]
+        head = ["codice_istat" if h == "istatcomune" else h for h in head]
+        corpo = []
+        for x in righe[i_h + 1:]:
+            x = [c.strip() for c in x] + [""] * (len(head) - len(x))
+            if x[0].isdigit():
+                x[0] = x[0].zfill(6)
+                corpo.append(x[:len(head)])
+        n = scrivi(out, head, corpo)
+        st[str(anno)] = {"sha256": impronta, "comuni": n}
+        print(f"rifiuti {anno}: {n} comuni")
+
+PARTI = {"sismica": sismica, "suolo": suolo, "idrogeo": idrogeo, "rifiuti": rifiuti}
 
 
 def main() -> int:

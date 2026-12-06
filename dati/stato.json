@@ -1,0 +1,22 @@
+{
+ "sismica": {
+  "url": "https://rischi.protezionecivile.gov.it/static/731c04d7fb1e26091a831455d7cfb9cf/classificazione-sismica-aggiornata-maggio-2025.xlsx",
+  "sha256": "b8a539bfb9cff232d96a8bf9299d6598059677a381fe2365f5517440609786bc",
+  "righe": 7896,
+  "aggiornato": "2026-12-06"
+ },
+ "suolo": {
+  "url": "https://www.snpambiente.it/wp-content/uploads/2026/10/consumo_suolo_2026_dati_principali-1.xlsx",
+  "sha256": "716e884e4249c6585b0d5d869a2dc76fd1c7bb14205a2e54e8d56e867b8cf3bd",
+  "fogli": [
+   "comuni_2006_2025 (7896)",
+   "province_2006_2025 (110)"
+  ],
+  "aggiornato": "2026-12-06"
+ },
+ "idrogeo": {
+  "comuni": 7899,
+  "campi": 129,
+  "aggiornato": "2026-12-06"
+ }
+}

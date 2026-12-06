@@ -18,5 +18,67 @@
   "comuni": 7899,
   "campi": 129,
   "aggiornato": "2026-12-06"
+ },
+ "rifiuti": {
+  "2010": {
+   "sha256": "a0d2a4f183ff392356819c7210c500fdd6218124cad9557c6efe2a8deb4353fb",
+   "comuni": 8094
+  },
+  "2011": {
+   "sha256": "bc071574432c8f32270a4e3c709965f21fccca1a4454eda284b62d415a3bf8ac",
+   "comuni": 8092
+  },
+  "2012": {
+   "sha256": "4fcc5d3ce7622364b817cb937be24554129bda80fa2fe2ff6c996f72e588ef41",
+   "comuni": 8092
+  },
+  "2013": {
+   "sha256": "39d88e4c84fe53b1a181259438df0bbf3360df53433e06074aef4ba7d1afc670",
+   "comuni": 8092
+  },
+  "2014": {
+   "sha256": "3b42cb751e53a00547ce6d4f133e812f8ab59e21affa6a978deb6f5d0254e96a",
+   "comuni": 8057
+  },
+  "2015": {
+   "sha256": "1f02f94ff5b492729ff5927c4ed241a2f72496c2bff75687fc777ed156abcaad",
+   "comuni": 8047
+  },
+  "2016": {
+   "sha256": "8f64440b9b309453401388674fdadb31b83d62815c7d862a7de12d117a7d6596",
+   "comuni": 7998
+  },
+  "2017": {
+   "sha256": "fb29ca916cf08544fec8b4d6a4382f954328b931a7037a937538089f46df2a04",
+   "comuni": 7978
+  },
+  "2018": {
+   "sha256": "a75182985a5c89021617981312dd4b66104b363a27db92e992562993eaa8a620",
+   "comuni": 7954
+  },
+  "2019": {
+   "sha256": "0aade1bddb5c23a16e8b13b15dac1cd8a6625c6d48383b9466ac99508330f057",
+   "comuni": 7914
+  },
+  "2020": {
+   "sha256": "b48fabd4fbe7373fcb479a22cfd24c6dd7258da26661be7d6fa3790fd560ce22",
+   "comuni": 7903
+  },
+  "2021": {
+   "sha256": "eebca74b8586fc0493f51d485ccfe937fb9b253792f19d3d47058653d5df61c4",
+   "comuni": 7903
+  },
+  "2022": {
+   "sha256": "ab242d30cd19e47fba406b72d65ad7281cca7c3f746970aa62cb4adcb9363c2d",
+   "comuni": 7904
+  },
+  "2023": {
+   "sha256": "6f7c1dca7b2dd0573185096adea299c405152d7c55d7e4d781c6cbbca42cc6cd",
+   "comuni": 7901
+  },
+  "2024": {
+   "sha256": "68a281f39dfbdc02bafb463e1c2ec07ea9d64807f60002fd478026752caa104b",
+   "comuni": 7896
+  }
  }
 }

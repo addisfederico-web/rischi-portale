@@ -1,4 +1,4 @@
-# rischi-portale-immobiliare
+# rischi-portale
 
 Rischi naturali, territorio e ambiente per comune.
 

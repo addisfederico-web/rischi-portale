@@ -80,5 +80,11 @@
    "sha256": "68a281f39dfbdc02bafb463e1c2ec07ea9d64807f60002fd478026752caa104b",
    "comuni": 7896
   }
+ },
+ "radon": {
+  "sha256": "b0a8b1555f40c34700dcf3c382d9b93f8a7d5ea679729f67ad0e2dbb04239924",
+  "comuni": 7892,
+  "con_valore": 4240,
+  "aggiornato": "2026-12-06"
  }
 }

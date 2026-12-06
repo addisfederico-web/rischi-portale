@@ -5,6 +5,7 @@ Parti (eseguibili singolarmente: python aggiorna_rischi.py sismica suolo idrogeo
   suolo    consumo di suolo per comune, serie storica - ISPRA / SNPA
   idrogeo  indicatori di pericolosità e rischio frane e alluvioni per comune
            (aree, popolazione, famiglie, edifici, imprese e beni culturali esposti) - ISPRA IdroGEO
+  radon    concentrazione media di radon nelle abitazioni per comune - ISIN (SINRAD)
   rifiuti  produzione di rifiuti urbani e raccolta differenziata per comune, dal 2010 - ISPRA Catasto rifiuti
 
 Ogni parte riscrive i file solo se la fonte è cambiata (impronta SHA-256 in dati/stato.json).
@@ -214,7 +215,43 @@ def rifiuti(stato: dict) -> None:
         st[str(anno)] = {"sha256": impronta, "comuni": n}
         print(f"rifiuti {anno}: {n} comuni")
 
-PARTI = {"sismica": sismica, "suolo": suolo, "idrogeo": idrogeo, "rifiuti": rifiuti}
+
+# ------------------------------------------------------------ radon
+RADON_WFS = ("https://sinrad.isinucleare.it/gateway/geo/geoserver/ows?service=WFS&version=2.0.0&request=GetFeature"
+             "&typeNames=sinrad:radon_concentrazioni_medie&outputFormat=application/json"
+             "&propertyName=CodIstatComune,Comune,ConcentrazioneMedia")
+
+
+def radon(stato: dict) -> None:
+    """Concentrazione media di radon nelle abitazioni per comune (Bq/m³), dalle misure delle ARPA/APPA
+    dal 1989 al 2019 (ISIN - Sistema Informativo Nazionale sulla Radioattività, servizio WFS pubblico).
+    È una media comunale: non sostituisce la misura nella singola abitazione."""
+    r = get(RADON_WFS, tentativi=3)
+    if r is None:
+        print("radon: servizio non disponibile")
+        return
+    impronta = sha(r.content)
+    if stato.get("radon", {}).get("sha256") == impronta:
+        print("radon: invariato")
+        return
+    feats = r.json().get("features", [])
+    righe = []
+    for f in feats:
+        p = f.get("properties", {})
+        v = p.get("ConcentrazioneMedia")
+        cod = str(p.get("CodIstatComune") or "").zfill(6)
+        if not cod.strip("0"):
+            continue
+        classe = "" if v is None else ("bassa (<100)" if v < 100 else "media (100-200)" if v < 200 else
+                                       "alta (200-300)" if v < 300 else "molto alta (≥300)")
+        righe.append([cod, p.get("Comune", ""), "" if v is None else v, classe])
+    righe.sort()
+    n = scrivi(DATI / "radon" / "radon_comuni.csv", ["codice_istat", "comune", "concentrazione_media_bq_m3", "classe"], righe)
+    stato["radon"] = {"sha256": impronta, "comuni": n, "con_valore": sum(1 for x in righe if x[2] != ""),
+                      "aggiornato": str(date.today())}
+    print(f"radon: {n} comuni, {stato['radon']['con_valore']} con misura")
+
+PARTI = {"sismica": sismica, "suolo": suolo, "idrogeo": idrogeo, "rifiuti": rifiuti, "radon": radon}
 
 
 def main() -> int:

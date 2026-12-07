@@ -1,0 +1,15 @@
+name: Sonda Basilicata (temporanea)
+on:
+  push:
+    paths: ["sonda_basilicata.py"]
+jobs:
+  sonda:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: pip install -q requests shapely
+      - run: python sonda_basilicata.py & while kill -0 $! 2>/dev/null; do free -m | sed -n 2p; sleep 20; done

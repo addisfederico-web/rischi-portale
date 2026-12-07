@@ -1,9 +1,11 @@
 name: Aggiorna vincoli paesaggistici
 
-# Ogni mese il giorno 5: scarica i vincoli dal SITAP del Ministero della Cultura e ricalcola il riepilogo per comune.
+# Ogni 3 mesi il giorno 5: scarica i vincoli dal SITAP del Ministero della Cultura, una regione per job,
+# e ricalcola il riepilogo per comune. Gli strati completi (GeoJSON) vanno nella release "vincoli-sitap"
+# per non appesantire il repository; nel repository restano i riepiloghi.
 on:
   schedule:
-    - cron: "29 5 5 * *"
+    - cron: "29 5 5 1,4,7,10 *"
   workflow_dispatch:
 
 permissions:
@@ -14,29 +16,85 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  aggiorna:
+  elenco:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 15
+    outputs:
+      gruppi: ${{ steps.elenco.outputs.gruppi }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Setup Python
-        uses: actions/setup-python@v7
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
+      - run: pip install requests shapely
+      - id: elenco
+        run: python vincoli.py --elenco
+      - uses: actions/upload-artifact@v5
+        with:
+          name: gruppi
+          path: gruppi.json
 
-      - name: Installa dipendenze Python
-        run: pip install requests shapely
+  gruppo:
+    needs: elenco
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        gruppo: ${{ fromJSON(needs.elenco.outputs.gruppi) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: pip install requests shapely
+      - uses: actions/download-artifact@v5
+        with:
+          name: gruppi
+      - run: python vincoli.py --gruppo ${{ matrix.gruppo }}
+      - uses: actions/upload-artifact@v5
+        with:
+          name: vincoli-${{ matrix.gruppo }}
+          path: |
+            risultati/
+            dati/vincoli/strati/
+          retention-days: 7
 
-      - name: Scarica ed elabora
-        run: python vincoli.py
-
-      - name: Salva i dati
+  unisci:
+    needs: gruppo
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: pip install requests shapely
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: vincoli-*
+          path: scaricati
+      - name: Unisci
+        run: |
+          mkdir -p risultati strati
+          find scaricati -path '*risultati/*' -type f -exec cp {} risultati/ \;
+          find scaricati -path '*strati/*' -name '*.geojson.gz' -exec cp {} strati/ \;
+          ls strati | wc -l
+          python vincoli.py --unisci
+      - name: Pubblica gli strati nella release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view vincoli-sitap >/dev/null 2>&1 || gh release create vincoli-sitap --title "Vincoli SITAP (strati completi)" \
+            --notes "Strati dei vincoli paesaggistici e culturali scaricati dal SITAP del Ministero della Cultura (GeoJSON compresso, WGS84). Aggiornati dal workflow vincoli.yml."
+          gh release upload vincoli-sitap strati/*.geojson.gz --clobber
+      - name: Salva i riepiloghi
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A dati/vincoli dati/stato.json
+          git add dati/vincoli/vincoli_comuni.csv dati/vincoli/strati.csv
           if git diff --cached --quiet; then
             echo "Nessun dato nuovo"
             exit 0

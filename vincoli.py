@@ -1,23 +1,31 @@
-"""Vincoli paesaggistici (D.Lgs. 42/2004, artt. 136, 142 e 157) dal SITAP del Ministero della Cultura.
+"""Vincoli paesaggistici e culturali (D.Lgs. 42/2004, artt. 10, 136, 142) dal SITAP del Ministero della Cultura.
 
-Scarica dal servizio WFS pubblico del SITAP tutti gli strati dei vincoli e li salva in
-dati/vincoli/<strato>.geojson.gz (WGS84). Poi calcola per ogni comune la quota di territorio sottoposta
-a vincolo paesaggistico (unione di tutti gli strati poligonali) e il numero di vincoli puntuali e lineari:
-dati/vincoli/vincoli_comuni.csv.
+Il SITAP pubblica in WFS gli strati dei vincoli regione per regione (spazi di lavoro sitap_ws_clone e
+sitap_wms_bounce di https://sitap.cultura.gov.it/geoserver). Il lavoro è diviso per gruppo (regione, UNESCO, altri)
+così da girare in parallelo:
 
-Il SITAP non è esaustivo (lo dichiara il Ministero): per un immobile preciso fa fede il piano paesaggistico
+  python vincoli.py --elenco                 scrive gruppi.json (gruppo -> strati) per la matrice del workflow
+  python vincoli.py --gruppo lombardia       scarica gli strati del gruppo in dati/vincoli/strati/ e calcola,
+                                             per ogni comune toccato, la quota di territorio vincolata per tipo
+                                             (risultati/vincoli_<gruppo>.csv)
+  python vincoli.py --unisci                 unisce i risultati in dati/vincoli/vincoli_comuni.csv
+
+Il SITAP non è esaustivo (lo dichiara il Ministero): per un immobile preciso fanno fede il piano paesaggistico
 regionale e la verifica presso la Soprintendenza.
 """
 
+import argparse
 import csv
+import glob
 import gzip
-import hashlib
 import json
 import os
 import re
 import sys
 import time
 import xml.etree.ElementTree as ET
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
 from shapely.geometry import shape
@@ -27,181 +35,257 @@ from shapely.strtree import STRtree
 WFS = [
     "https://sitap.cultura.gov.it/geoserver/sitap_ws_clone/wfs",
     "https://sitap.cultura.gov.it/geoserver/sitap_wms_bounce/wfs",
-    "https://sitap.cultura.gov.it/geoserver/wfs",
-    "http://sitap.beniculturali.it:8080/geoserver/apar.public/wfs",
-    "http://sitap.beniculturali.it:8080/geoserver/wfs",
-    "https://sitap.cultura.gov.it/geoserver/apar.public/wfs",
 ]
 CONFINI = "https://raw.githubusercontent.com/addisfederico-web/istat-portale/main/dati/confini/comuni.geojson"
 CARTELLA = os.path.join("dati", "vincoli")
-STATO = os.path.join("dati", "stato.json")
-PAGINA = 5000
+STRATI = os.path.join(CARTELLA, "strati")
+PAGINA = 10000
+MAX_FILE = 90_000_000
+
+REGIONI = {
+    "abruzzo": "abruzzo", "basilicata": "basilicata", "calabria": "calabria", "campania": "campania",
+    "emiliaromagna": "emilia_romagna", "fvg": "friuli_venezia_giulia", "lazio": "lazio", "liguria": "liguria",
+    "lombardia": "lombardia", "marche": "marche", "molise": "molise", "piemonte": "piemonte", "puglia": "puglia",
+    "sardegna": "sardegna", "sicilia": "sicilia", "toscana": "toscana", "umbria": "umbria", "veneto": "veneto",
+    "valledaosta": "valle_d_aosta", "trentino": "trentino_alto_adige", "unesco": "unesco",
+}
+# tipo di vincolo dal nome dello strato (il primo che corrisponde)
+TIPI = [
+    ("unesco", r"unesco"),
+    ("archeologico", r"archeo"),
+    ("beni_culturali", r"art_?10|monument|architett|emergenze|rimembranza|alberi"),
+    ("notevole_interesse_136", r"136|1497|138_141|bell(insieme|singole)|ddmm|cavita|centri_storici"),
+    ("coste_142a", r"_a_|cost"),
+    ("laghi_142b", r"_b_|lagh"),
+    ("fiumi_142c", r"_c_|fium|corsi_acqua|acque_pubbliche"),
+    ("montagne_142d", r"_d_|monti|montagn"),
+    ("ghiacciai_142e", r"_e_|ghiacc|circhi"),
+    ("parchi_142f", r"_f_|parch|riserv|aree_marine|naz_reg"),
+    ("boschi_142g", r"_g_|bosc|forest|incendiat"),
+    ("usi_civici_142h", r"_h_|usi_civici"),
+    ("zone_umide_142i", r"_i_|umide|ramsar"),
+    ("vulcani_142l", r"vulcan"),
+]
+ESCLUSI = re.compile(r"^vw_tab_|base$|_base_|ambiti_paesaggio|geositi|curve|fiumi_base", re.I)
 
 sessione = requests.Session()
 sessione.headers["User-Agent"] = "rischi-portale (GitHub Actions)"
 
 
-def get(url, **kw):
-    for tentativo in range(5):
+def get(url, tentativi=5, **kw):
+    for t in range(tentativi):
         try:
             r = sessione.get(url, timeout=300, **kw)
             r.raise_for_status()
             return r
         except requests.RequestException as e:
-            if tentativo == 4:
-                print(f"  errore definitivo {url}: {e}")
+            if t == tentativi - 1:
+                print(f"  errore definitivo {url[:120]}: {e}")
                 return None
-            time.sleep(10 * (tentativo + 1))
+            time.sleep(10 * (t + 1))
 
 
-def scopri_servizi():
-    """Cerca nelle pagine e negli script del SITAP gli indirizzi dei servizi cartografici."""
-    trovati = set()
-    pagine = ["https://sitap.cultura.gov.it/", "https://sitap.cultura.gov.it/index.php"]
-    visti = set()
-    while pagine:
-        p = pagine.pop()
-        if p in visti or len(visti) > 40:
-            continue
-        visti.add(p)
-        r = get(p)
-        if r is None:
-            continue
-        testo = r.text
-        for u in re.findall(r"""(?:src|href)=["']([^"']+\.js[^"']*)["']""", testo):
-            pagine.append(requests.compat.urljoin(p, u))
-        for u in re.findall(r"""(https?://[^"'\s<>)]+|/[A-Za-z0-9_./-]*(?:geoserver|wms|wfs|ows|mapserv|arcgis)[^"'\s<>)]*)""", testo, re.I):
-            if re.search(r"geoserver|wms|wfs|ows|mapserv|arcgis", u, re.I):
-                trovati.add(requests.compat.urljoin(p, u))
-    for u in sorted(trovati):
-        print(f"  servizio trovato: {u}")
-    basi = set()
-    for u in trovati:
-        m = re.match(r"(.*?/(?:geoserver(?:/[^/?]+)?|cgi-bin/mapserv[^/?]*))(?:/|\?|$)", u)
-        if m:
-            basi.add(m.group(1).rstrip("/") + ("/wfs" if "geoserver" in m.group(1) else ""))
-    return sorted(basi)
+def gruppo_di(nome):
+    base = nome.split(":")[-1].lower()
+    for chiave in REGIONI:
+        if base.startswith(chiave):
+            return REGIONI[chiave]
+    return "altro"
 
 
-def capacita():
-    """Tutti gli strati di tutti i servizi WFS raggiungibili (gli spazi di lavoro del SITAP sono più d'uno:
-    vincoli nazionali, regioni con dati aggiornati, UNESCO). Ritorna [(base, nome, titolo)]."""
-    tutti, visti = [], set()
-    for base in WFS + [b for b in scopri_servizi() if b not in WFS]:
+def tipo_di(nome):
+    base = nome.split(":")[-1].lower()
+    for tipo, regex in TIPI:
+        if re.search(regex, base):
+            return tipo
+    return "altro"
+
+
+def elenco():
+    strati, visti = defaultdict(list), set()
+    for base in WFS:
         r = get(base, params={"service": "WFS", "request": "GetCapabilities", "version": "2.0.0"})
         if r is None or b"FeatureType" not in r.content:
             print(f"WFS non disponibile: {base}")
             continue
-        radice = ET.fromstring(r.content)
-        strati = []
-        for ft in radice.iter():
-            if ft.tag.endswith("FeatureType"):
-                nome = next((c.text for c in ft if c.tag.endswith("Name")), None)
-                titolo = next((c.text for c in ft if c.tag.endswith("Title")), "")
-                if nome:
-                    strati.append((nome, titolo or ""))
-        print(f"WFS {base}: {len(strati)} strati")
-        for n, t in strati:
-            print(f"  {n}: {t}")
-            if n.split(":")[-1] not in visti:
-                visti.add(n.split(":")[-1])
-                tutti.append((base, n, t))
-    return tutti
+        for ft in ET.fromstring(r.content).iter():
+            if not ft.tag.endswith("FeatureType"):
+                continue
+            nome = next((c.text for c in ft if c.tag.endswith("Name")), None)
+            if not nome or nome.split(":")[-1] in visti or ESCLUSI.search(nome.split(":")[-1]):
+                continue
+            visti.add(nome.split(":")[-1])
+            strati[gruppo_di(nome)].append({"base": base, "nome": nome, "tipo": tipo_di(nome)})
+    for g, ss in sorted(strati.items()):
+        print(f"{g}: {len(ss)} strati")
+        for s in ss:
+            print(f"   {s['tipo']:24} {s['nome']}")
+    with open("gruppi.json", "w") as f:
+        json.dump(strati, f, indent=1)
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(f"gruppi={json.dumps(sorted(strati))}\n")
 
 
-def scarica_strato(base, nome):
-    elementi = []
-    inizio = 0
+def scarica(strato):
+    elementi, inizio = [], 0
     while True:
-        r = get(base, params={"service": "WFS", "version": "2.0.0", "request": "GetFeature", "typeNames": nome,
-                              "outputFormat": "application/json", "srsName": "EPSG:4326",
-                              "count": PAGINA, "startIndex": inizio})
+        r = get(strato["base"], params={"service": "WFS", "version": "2.0.0", "request": "GetFeature",
+                                        "typeNames": strato["nome"], "outputFormat": "application/json",
+                                        "srsName": "EPSG:4326", "count": PAGINA, "startIndex": inizio})
         if r is None:
-            break
+            return strato, None
         try:
             pagina = r.json().get("features", [])
         except ValueError:
-            print(f"  {nome}: risposta non JSON ({r.content[:200]!r})")
-            break
+            print(f"  {strato['nome']}: risposta non JSON")
+            return strato, None
         elementi.extend(pagina)
         if len(pagina) < PAGINA:
-            break
+            return strato, elementi
         inizio += PAGINA
-    return elementi
 
 
-def main():
-    os.makedirs(CARTELLA, exist_ok=True)
-    stato = json.load(open(STATO, encoding="utf-8")) if os.path.exists(STATO) else {}
-    strati = capacita()
-    if not strati:
-        print("SITAP non raggiungibile: nessun aggiornamento")
-        return
-    poligoni, altri = [], []
-    for base, nome, titolo in strati:
-        elementi = scarica_strato(base, nome)
-        if not elementi:
-            print(f"  {nome}: nessun elemento")
+def salva(slug, elementi):
+    """GeoJSON compresso; oltre il limite di GitHub diviso in parti."""
+    for vecchio in glob.glob(os.path.join(STRATI, f"{slug}.geojson.gz")) + \
+            glob.glob(os.path.join(STRATI, f"{slug}_parte*.geojson.gz")):
+        os.remove(vecchio)
+    dati = json.dumps({"type": "FeatureCollection", "features": elementi}, ensure_ascii=False,
+                      separators=(",", ":")).encode()
+    compresso = gzip.compress(dati, mtime=0)
+    if len(compresso) <= MAX_FILE:
+        with open(os.path.join(STRATI, f"{slug}.geojson.gz"), "wb") as f:
+            f.write(compresso)
+        return 1
+    parti = len(compresso) // MAX_FILE + 1
+    passo = len(elementi) // parti + 1
+    for k in range(parti):
+        pezzo = json.dumps({"type": "FeatureCollection", "features": elementi[k * passo:(k + 1) * passo]},
+                           ensure_ascii=False, separators=(",", ":")).encode()
+        with open(os.path.join(STRATI, f"{slug}_parte{k + 1}.geojson.gz"), "wb") as f:
+            f.write(gzip.compress(pezzo, mtime=0))
+    return parti
+
+
+def geometrie(elementi):
+    out = []
+    for e in elementi:
+        g = e.get("geometry")
+        if not g:
             continue
-        slug = re.sub(r"[^a-z0-9]+", "_", nome.split(":")[-1].lower()).strip("_")
-        dati = json.dumps({"type": "FeatureCollection", "features": elementi}, ensure_ascii=False,
-                          separators=(",", ":")).encode()
-        impronta = hashlib.sha256(dati).hexdigest()
-        tipi = {(e.get("geometry") or {}).get("type") for e in elementi}
-        print(f"  {nome}: {len(elementi)} elementi, geometrie {tipi}, campi {list((elementi[0].get('properties') or {}).keys())[:15]}")
-        chiave = f"vincoli_{slug}"
-        if stato.get(chiave, {}).get("sha256") != impronta:
-            with gzip.GzipFile(os.path.join(CARTELLA, f"{slug}.geojson.gz"), "wb", mtime=0) as f:
-                f.write(dati)
-            stato[chiave] = {"fonte": f"{base} {nome}", "titolo": titolo, "elementi": len(elementi),
-                             "sha256": impronta, "aggiornato": time.strftime("%Y-%m-%d")}
-        for e in elementi:
-            g = e.get("geometry")
-            if not g:
-                continue
-            try:
-                geom = shape(g)
-            except Exception:
-                continue
+        try:
+            geom = shape(g)
             if not geom.is_valid:
                 geom = geom.buffer(0)
-            (poligoni if geom.geom_type in ("Polygon", "MultiPolygon") else altri).append((slug, geom))
+        except Exception:
+            continue
+        if not geom.is_empty:
+            out.append(geom)
+    return out
 
-    print(f"Geometrie: {len(poligoni)} poligoni, {len(altri)} punti/linee")
+
+def gruppo(nome):
+    with open("gruppi.json") as f:
+        strati = json.load(f).get(nome, [])
+    os.makedirs(STRATI, exist_ok=True)
     r = get(CONFINI)
     if r is None:
         sys.exit("Confini comunali non disponibili")
     comuni = [(f["properties"]["PRO_COM_T"], f["properties"]["COMUNE"], shape(f["geometry"]))
               for f in r.json()["features"]]
-    albero_p = STRtree([g for _, g in poligoni]) if poligoni else None
-    albero_a = STRtree([g for _, g in altri]) if altri else None
-    righe = []
-    for cod, nome, area in comuni:
-        quota, n_pol, n_altri, strati_presenti = 0.0, 0, 0, set()
-        if albero_p is not None:
-            vicini = [poligoni[i] for i in albero_p.query(area)]
-            dentro = [g.intersection(area) for s, g in vicini if g.intersects(area)]
-            dentro = [g for g in dentro if not g.is_empty]
-            n_pol = len(dentro)
-            strati_presenti |= {s for s, g in vicini if g.intersects(area)}
-            if dentro:
-                quota = unary_union(dentro).area / area.area * 100
-        if albero_a is not None:
-            vicini = [altri[i] for i in albero_a.query(area)]
-            inter = [(s, g) for s, g in vicini if g.intersects(area)]
-            n_altri = len(inter)
-            strati_presenti |= {s for s, _ in inter}
-        righe.append([cod, nome, round(quota, 2), n_pol, n_altri, " ".join(sorted(strati_presenti))])
-    righe.sort()
+    comuni = [(c, n, g if g.is_valid else g.buffer(0)) for c, n, g in comuni]
+    albero = STRtree([g for _, _, g in comuni])
+
+    pezzi = defaultdict(lambda: defaultdict(list))  # comune -> tipo -> geometrie (aree)
+    conteggi = defaultdict(lambda: defaultdict(int))  # comune -> tipo -> elementi puntuali/lineari
+    riepilogo = []
+    t0 = time.time()
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        for strato, elementi in ex.map(scarica, strati):
+            if not elementi:
+                riepilogo.append((strato["nome"], 0, 0))
+                continue
+            slug = re.sub(r"[^a-z0-9]+", "_", strato["nome"].split(":")[-1].lower()).strip("_")
+            parti = salva(slug, elementi)
+            geoms = geometrie(elementi)
+            riepilogo.append((strato["nome"], len(elementi), parti))
+            print(f"  {strato['tipo']:24} {strato['nome']}: {len(elementi)} elementi ({time.time() - t0:.0f} s)",
+                  flush=True)
+            for g in geoms:
+                for i in albero.query(g):
+                    cod, _, area = comuni[i]
+                    if not g.intersects(area):
+                        continue
+                    if g.geom_type in ("Polygon", "MultiPolygon"):
+                        inter = g.intersection(area)
+                        if not inter.is_empty:
+                            pezzi[cod][strato["tipo"]].append(inter)
+                    else:
+                        conteggi[cod][strato["tipo"]] += 1
+
+    nomi = {c: (n, g.area) for c, n, g in comuni}
+    os.makedirs("risultati", exist_ok=True)
+    with open(os.path.join("risultati", f"vincoli_{nome}.csv"), "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["codice_istat", "tipo", "quota_territorio", "elementi_areali", "elementi_puntuali_lineari"])
+        for cod in sorted(set(pezzi) | set(conteggi)):
+            tutti = []
+            for tipo in sorted(set(pezzi[cod]) | set(conteggi[cod])):
+                aree = pezzi[cod].get(tipo, [])
+                quota = unary_union(aree).area / nomi[cod][1] * 100 if aree else 0.0
+                tutti += aree
+                w.writerow([cod, tipo, round(quota, 2), len(aree), conteggi[cod].get(tipo, 0)])
+            quota_tot = unary_union(tutti).area / nomi[cod][1] * 100 if tutti else 0.0
+            w.writerow([cod, "totale_areale", round(quota_tot, 2), len(tutti), sum(conteggi[cod].values())])
+    with open(os.path.join("risultati", f"strati_{nome}.json"), "w") as f:
+        json.dump(riepilogo, f)
+    print(f"Gruppo {nome}: {len(strati)} strati, {len(set(pezzi) | set(conteggi))} comuni in {time.time() - t0:.0f} s")
+
+
+def unisci():
+    r = get(CONFINI)
+    nomi = {f["properties"]["PRO_COM_T"]: f["properties"]["COMUNE"] for f in r.json()["features"]} if r else {}
+    quote = defaultdict(dict)
+    tipi = set()
+    for f in sorted(glob.glob(os.path.join("risultati", "**", "vincoli_*.csv"), recursive=True)):
+        with open(f, encoding="utf-8") as fh:
+            for riga in csv.DictReader(fh):
+                cod, tipo = riga["codice_istat"], riga["tipo"]
+                q = float(riga["quota_territorio"])
+                n = int(riga["elementi_areali"]) + int(riga["elementi_puntuali_lineari"])
+                vecchio = quote[cod].get(tipo, (0.0, 0))
+                # lo stesso comune può comparire in più gruppi (regione e UNESCO/altri): si tiene il massimo
+                quote[cod][tipo] = (max(vecchio[0], q), vecchio[1] + n)
+                tipi.add(tipo)
+    tipi = ["totale_areale"] + sorted(t for t in tipi if t != "totale_areale")
+    os.makedirs(CARTELLA, exist_ok=True)
     with open(os.path.join(CARTELLA, "vincoli_comuni.csv"), "w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["codice_istat", "comune", "quota_territorio_vincolata", "vincoli_areali", "vincoli_puntuali_lineari",
-                    "strati"])
-        w.writerows(righe)
-    with open(STATO, "w", encoding="utf-8") as f:
-        json.dump(stato, f, ensure_ascii=False, indent=1)
-    print(f"{len(righe)} comuni; esempio: {righe[:3]}")
+        w.writerow(["codice_istat", "comune"] + [f"quota_{t}" for t in tipi] + [f"n_{t}" for t in tipi])
+        for cod in sorted(set(nomi) | set(quote)):
+            w.writerow([cod, nomi.get(cod, "")] + [quote[cod].get(t, (0.0, 0))[0] for t in tipi]
+                       + [quote[cod].get(t, (0.0, 0))[1] for t in tipi])
+    strati = []
+    for f in glob.glob(os.path.join("risultati", "**", "strati_*.json"), recursive=True):
+        strati += json.load(open(f))
+    with open(os.path.join(CARTELLA, "strati.csv"), "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["strato", "tipo", "elementi", "file"])
+        for nome, n, parti in sorted(strati):
+            w.writerow([nome, tipo_di(nome), n, parti])
+    print(f"{len(quote)} comuni con vincoli, {len(strati)} strati")
 
 
 if __name__ == "__main__":
-    main()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--elenco", action="store_true")
+    ap.add_argument("--gruppo")
+    ap.add_argument("--unisci", action="store_true")
+    a = ap.parse_args()
+    if a.elenco:
+        elenco()
+    elif a.gruppo:
+        gruppo(a.gruppo)
+    elif a.unisci:
+        unisci()

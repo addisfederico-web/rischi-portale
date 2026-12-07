@@ -25,6 +25,7 @@ from shapely.ops import unary_union
 from shapely.strtree import STRtree
 
 WFS = [
+    "https://sitap.cultura.gov.it/geoserver/sitap_wms_bounce/wfs",
     "http://sitap.beniculturali.it:8080/geoserver/apar.public/wfs",
     "http://sitap.beniculturali.it:8080/geoserver/wfs",
     "https://sitap.cultura.gov.it/geoserver/apar.public/wfs",
@@ -81,7 +82,7 @@ def scopri_servizi():
 
 
 def capacita():
-    for base in WFS + scopri_servizi():
+    for base in WFS + [b for b in scopri_servizi() if b not in WFS]:
         r = get(base, params={"service": "WFS", "request": "GetCapabilities", "version": "2.0.0"})
         if r is None or b"FeatureType" not in r.content:
             print(f"WFS non disponibile: {base}")
@@ -143,7 +144,7 @@ def main():
         print(f"  {nome}: {len(elementi)} elementi, geometrie {tipi}, campi {list((elementi[0].get('properties') or {}).keys())[:15]}")
         chiave = f"vincoli_{slug}"
         if stato.get(chiave, {}).get("sha256") != impronta:
-            with gzip.open(os.path.join(CARTELLA, f"{slug}.geojson.gz"), "wb", mtime=0) as f:
+            with gzip.GzipFile(os.path.join(CARTELLA, f"{slug}.geojson.gz"), "wb", mtime=0) as f:
                 f.write(dati)
             stato[chiave] = {"fonte": f"{base} {nome}", "titolo": titolo, "elementi": len(elementi),
                              "sha256": impronta, "aggiornato": time.strftime("%Y-%m-%d")}

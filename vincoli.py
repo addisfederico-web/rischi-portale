@@ -51,8 +51,37 @@ def get(url, **kw):
             time.sleep(10 * (tentativo + 1))
 
 
+def scopri_servizi():
+    """Cerca nelle pagine e negli script del SITAP gli indirizzi dei servizi cartografici."""
+    trovati = set()
+    pagine = ["https://sitap.cultura.gov.it/", "https://sitap.cultura.gov.it/index.php"]
+    visti = set()
+    while pagine:
+        p = pagine.pop()
+        if p in visti or len(visti) > 40:
+            continue
+        visti.add(p)
+        r = get(p)
+        if r is None:
+            continue
+        testo = r.text
+        for u in re.findall(r"""(?:src|href)=["']([^"']+\.js[^"']*)["']""", testo):
+            pagine.append(requests.compat.urljoin(p, u))
+        for u in re.findall(r"""(https?://[^"'\s<>)]+|/[A-Za-z0-9_./-]*(?:geoserver|wms|wfs|ows|mapserv|arcgis)[^"'\s<>)]*)""", testo, re.I):
+            if re.search(r"geoserver|wms|wfs|ows|mapserv|arcgis", u, re.I):
+                trovati.add(requests.compat.urljoin(p, u))
+    for u in sorted(trovati):
+        print(f"  servizio trovato: {u}")
+    basi = set()
+    for u in trovati:
+        m = re.match(r"(.*?/(?:geoserver(?:/[^/?]+)?|cgi-bin/mapserv[^/?]*))(?:/|\?|$)", u)
+        if m:
+            basi.add(m.group(1).rstrip("/") + ("/wfs" if "geoserver" in m.group(1) else ""))
+    return sorted(basi)
+
+
 def capacita():
-    for base in WFS:
+    for base in WFS + scopri_servizi():
         r = get(base, params={"service": "WFS", "request": "GetCapabilities", "version": "2.0.0"})
         if r is None or b"FeatureType" not in r.content:
             print(f"WFS non disponibile: {base}")

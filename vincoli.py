@@ -25,7 +25,9 @@ from shapely.ops import unary_union
 from shapely.strtree import STRtree
 
 WFS = [
+    "https://sitap.cultura.gov.it/geoserver/sitap_ws_clone/wfs",
     "https://sitap.cultura.gov.it/geoserver/sitap_wms_bounce/wfs",
+    "https://sitap.cultura.gov.it/geoserver/wfs",
     "http://sitap.beniculturali.it:8080/geoserver/apar.public/wfs",
     "http://sitap.beniculturali.it:8080/geoserver/wfs",
     "https://sitap.cultura.gov.it/geoserver/apar.public/wfs",
@@ -82,6 +84,9 @@ def scopri_servizi():
 
 
 def capacita():
+    """Tutti gli strati di tutti i servizi WFS raggiungibili (gli spazi di lavoro del SITAP sono più d'uno:
+    vincoli nazionali, regioni con dati aggiornati, UNESCO). Ritorna [(base, nome, titolo)]."""
+    tutti, visti = [], set()
     for base in WFS + [b for b in scopri_servizi() if b not in WFS]:
         r = get(base, params={"service": "WFS", "request": "GetCapabilities", "version": "2.0.0"})
         if r is None or b"FeatureType" not in r.content:
@@ -98,8 +103,10 @@ def capacita():
         print(f"WFS {base}: {len(strati)} strati")
         for n, t in strati:
             print(f"  {n}: {t}")
-        return base, strati
-    return None, []
+            if n.split(":")[-1] not in visti:
+                visti.add(n.split(":")[-1])
+                tutti.append((base, n, t))
+    return tutti
 
 
 def scarica_strato(base, nome):
@@ -126,12 +133,12 @@ def scarica_strato(base, nome):
 def main():
     os.makedirs(CARTELLA, exist_ok=True)
     stato = json.load(open(STATO, encoding="utf-8")) if os.path.exists(STATO) else {}
-    base, strati = capacita()
-    if not base:
+    strati = capacita()
+    if not strati:
         print("SITAP non raggiungibile: nessun aggiornamento")
         return
     poligoni, altri = [], []
-    for nome, titolo in strati:
+    for base, nome, titolo in strati:
         elementi = scarica_strato(base, nome)
         if not elementi:
             print(f"  {nome}: nessun elemento")

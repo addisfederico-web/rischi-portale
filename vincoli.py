@@ -49,21 +49,26 @@ REGIONI = {
     "sardegna": "sardegna", "sicilia": "sicilia", "toscana": "toscana", "umbria": "umbria", "veneto": "veneto",
     "valledaosta": "valle_d_aosta", "trentino": "trentino_alto_adige", "unesco": "unesco",
 }
-# tipo di vincolo dal nome dello strato (il primo che corrisponde)
+# tipo di vincolo dal nome dello strato: prima la lettera dell'art. 142 comma 1 ("art_142_c_1_d_montagne",
+# "art142_g_boschi", "142_c1_lett_m_..."), altrimenti le parole chiave (la prima che corrisponde)
+LETTERA_142 = re.compile(r"142_(?:new_)?(?:c_?1_)?(?:lett_)?([a-im])(?![a-z0-9])")
+TIPI_142 = {"a": "coste_142a", "b": "laghi_142b", "c": "fiumi_142c", "d": "montagne_142d", "e": "ghiacciai_142e",
+            "f": "parchi_142f", "g": "boschi_142g", "h": "usi_civici_142h", "i": "zone_umide_142i",
+            "m": "archeologico"}
 TIPI = [
     ("unesco", r"unesco"),
     ("archeologico", r"archeo"),
     ("beni_culturali", r"art_?10|monument|archit|emergenze|rimembranza|alberi"),
     ("notevole_interesse_136", r"136|1497|138_141|bell(insieme|singole)|ddmm|cavita|centri_storici"),
-    ("coste_142a", r"_a_|cost"),
-    ("laghi_142b", r"_b_|lagh"),
-    ("fiumi_142c", r"_c_|fium|corsi_acqua|acque_pubbliche"),
-    ("montagne_142d", r"_d_|monti|montagn"),
-    ("ghiacciai_142e", r"_e_|ghiacc|circhi"),
-    ("parchi_142f", r"_f_|parc|riserv|aree_marine|naz_reg"),
-    ("boschi_142g", r"_g_|bosc|forest|incendiat"),
-    ("usi_civici_142h", r"_h_|usi_civici"),
-    ("zone_umide_142i", r"_i_|umide|ramsar"),
+    ("coste_142a", r"cost"),
+    ("laghi_142b", r"lagh"),
+    ("fiumi_142c", r"fium|corsi_acqua|acque_pubbliche"),
+    ("montagne_142d", r"monti|montagn"),
+    ("ghiacciai_142e", r"ghiacc|circhi"),
+    ("parchi_142f", r"parc|riserv|aree_marine|naz_reg|protett"),
+    ("boschi_142g", r"bosc|forest|incendiat"),
+    ("usi_civici_142h", r"usi_civici"),
+    ("zone_umide_142i", r"umide|ramsar"),
     ("vulcani_142l", r"vulcan"),
 ]
 ESCLUSI = re.compile(r"^vw_tab_|base$|_base_|ambiti_paesaggio|geositi|curve|fiumi_base", re.I)
@@ -95,6 +100,10 @@ def gruppo_di(nome):
 
 def tipo_di(nome):
     base = nome.split(":")[-1].lower()
+    if "unesco" not in base:
+        m = LETTERA_142.search(base)
+        if m:
+            return TIPI_142[m.group(1)]
     for tipo, regex in TIPI:
         if re.search(regex, base):
             return tipo

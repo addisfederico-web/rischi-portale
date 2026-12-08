@@ -1,24 +1,23 @@
-"""Sonda temporanea: dimensioni dello strato boschi della Basilicata e memoria usata."""
-import json, resource, time
+"""Sonda temporanea: SITAP risponde da GitHub? direttamente e tramite proxy italiani."""
 import requests
-from shapely.geometry import shape
-B = "https://sitap.cultura.gov.it/geoserver/sitap_ws_clone/wfs"
-N = "sitap_ws_clone:BASILICATA_art142_g_boschi"
-r = requests.get(B, params={"service": "WFS", "version": "2.0.0", "request": "GetFeature", "typeNames": N,
-                            "resultType": "hits"}, timeout=300)
-print(r.text[:400])
-t = time.time()
-r = requests.get(B, params={"service": "WFS", "version": "2.0.0", "request": "GetFeature", "typeNames": N,
-                            "outputFormat": "application/json", "srsName": "EPSG:4326", "count": 10000,
-                            "startIndex": 0}, timeout=1800, stream=True)
-n = 0
-with open("/tmp/b.json", "wb") as f:
-    for c in r.iter_content(1 << 20):
-        f.write(c); n += len(c)
-print(f"{n/1e6:.0f} MB in {time.time()-t:.0f} s")
-fe = json.load(open("/tmp/b.json"))["features"]
-print(len(fe), "elementi; RSS MB", resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
-v = sorted(((len(json.dumps(e["geometry"])), i) for i, e in enumerate(fe)), reverse=True)[:5]
-print("geometrie più grandi (caratteri):", v)
-g = shape(fe[v[0][1]]["geometry"]); print(g.geom_type, len(getattr(g, "geoms", [g])), g.is_valid)
-print("RSS MB", resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
+U = "https://sitap.cultura.gov.it/geoserver/sitap_ws_clone/wfs?service=WFS&request=GetCapabilities&version=2.0.0"
+for nome, u in [("sitap", U), ("cultura.gov.it", "https://cultura.gov.it/"), ("google", "https://www.google.com/")]:
+    try:
+        r = requests.get(u, timeout=(10, 30)); print("diretto", nome, r.status_code, len(r.content))
+    except requests.RequestException as e:
+        print("diretto", nome, type(e).__name__)
+righe = requests.get("https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/countries/IT/data.txt", timeout=60).text.split()
+print(len(righe), "proxy")
+ok = 0
+for p in righe[:150]:
+    p = p.replace("socks5://", "socks5h://")
+    try:
+        r = requests.get(U, proxies={"http": p, "https": p}, timeout=(8, 40))
+        print(p, r.status_code, len(r.content), r.text[:80].replace("\n", " "))
+        if r.status_code == 200 and b"FeatureType" in r.content:
+            ok += 1
+            if ok >= 2:
+                break
+    except requests.RequestException as e:
+        pass
+print("proxy funzionanti:", ok)

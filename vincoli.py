@@ -27,6 +27,7 @@ import xml.etree.ElementTree as ET
 from collections import defaultdict
 
 import requests
+import shapely
 from shapely.geometry import shape
 from shapely.ops import unary_union
 from shapely.strtree import STRtree
@@ -139,7 +140,9 @@ def elenco():
             f.write(f"gruppi={json.dumps(sorted(strati))}\n")
 
 
-MAX_PAGINA_BYTE = 200_000_000  # pagine più grandi (strati con geometrie enormi) si richiedono più piccole
+MAX_PAGINA_BYTE = 200_000_000
+MAX_VERTICI = 200_000
+SEMPLIFICA = 0.00001  # gradi, circa 1 m  # pagine più grandi (strati con geometrie enormi) si richiedono più piccole
 
 
 def pagina(strato, inizio, quanti):
@@ -191,8 +194,13 @@ def scarica(strato):
                 continue
             try:
                 geom = shape(g)
+                # alcuni strati hanno poligoni con milioni di vertici (boschi della Basilicata: 105 MB per un
+                # solo elemento): semplificati a ~1 m, irrilevante per le quote, altrimenti la correzione e
+                # le intersezioni con i comuni esauriscono la memoria
+                if shapely.get_num_coordinates(geom) > MAX_VERTICI:
+                    geom = shapely.simplify(geom, SEMPLIFICA, preserve_topology=True)
                 if not geom.is_valid:
-                    geom = geom.buffer(0)
+                    geom = shapely.make_valid(geom)
             except Exception:  # noqa: BLE001
                 continue
             if not geom.is_empty:
@@ -272,8 +280,9 @@ def gruppo(nome):
                     cod, _, area = comuni[i]
                     if not g.intersects(area):
                         continue
-                    if g.geom_type in ("Polygon", "MultiPolygon"):
-                        inter = g.intersection(area)
+                    if g.geom_type in ("Polygon", "MultiPolygon", "GeometryCollection"):
+                        # prima il ritaglio rettangolare (veloce), poi l'intersezione col confine comunale
+                        inter = shapely.clip_by_rect(g, *area.bounds).intersection(area)
                         if not inter.is_empty:
                             pezzi[cod][strato["tipo"]].append(inter)
                     else:

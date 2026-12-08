@@ -1,7 +1,6 @@
 name: Sonda Basilicata (temporanea)
 on:
-  push:
-    paths: ["sonda_basilicata.py"]
+  workflow_dispatch:
 jobs:
   sonda:
     runs-on: ubuntu-latest
@@ -11,5 +10,9 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      - run: pip install -q "requests[socks]" shapely
-      - run: python sonda_basilicata.py
+      - run: pip install -q requests
+      - run: |
+          python sonda_basilicata.py &
+          p=$!
+          while kill -0 $p 2>/dev/null; do free -m | sed -n 2p; sleep 15; done
+          wait $p

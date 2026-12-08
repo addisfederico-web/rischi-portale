@@ -25,7 +25,6 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
 
 import requests
 from shapely.geometry import shape
@@ -136,62 +135,104 @@ def elenco():
             f.write(f"gruppi={json.dumps(sorted(strati))}\n")
 
 
+MAX_PAGINA_BYTE = 200_000_000  # pagine più grandi (strati con geometrie enormi) si richiedono più piccole
+
+
+def pagina(strato, inizio, quanti):
+    """Una pagina WFS scaricata su disco; se troppo grande la si divide (il parsing JSON in memoria costa ~7x)."""
+    params = {"service": "WFS", "version": "2.0.0", "request": "GetFeature", "typeNames": strato["nome"],
+              "outputFormat": "application/json", "srsName": "EPSG:4326", "count": quanti, "startIndex": inizio}
+    for t in range(5):
+        try:
+            with sessione.get(strato["base"], params=params, timeout=(30, 900), stream=True) as r:
+                r.raise_for_status()
+                byte, parti = 0, []
+                for c in r.iter_content(1 << 20):
+                    byte += len(c)
+                    if byte > MAX_PAGINA_BYTE and quanti > 1:
+                        break
+                    parti.append(c)
+                else:
+                    return json.loads(b"".join(parti)).get("features", [])
+            # pagina troppo grande: due metà
+            meta = max(1, quanti // 4)
+            print(f"  {strato['nome']}: pagina oltre {MAX_PAGINA_BYTE // 1_000_000} MB, la divido ({quanti} -> {meta})",
+                  flush=True)
+            out = []
+            for k in range(inizio, inizio + quanti, meta):
+                sotto = pagina(strato, k, meta)
+                if sotto is None:
+                    return None
+                out.extend(sotto)
+                if len(sotto) < meta:
+                    break
+            return out
+        except (requests.RequestException, ValueError) as e:
+            if t == 4:
+                print(f"  errore definitivo {strato['nome']} da {inizio}: {e}")
+                return None
+            time.sleep(10 * (t + 1))
+
+
 def scarica(strato):
+    """Elementi dello strato come (geometria shapely, proprietà): niente GeoJSON intero in memoria."""
     elementi, inizio = [], 0
     while True:
-        r = get(strato["base"], params={"service": "WFS", "version": "2.0.0", "request": "GetFeature",
-                                        "typeNames": strato["nome"], "outputFormat": "application/json",
-                                        "srsName": "EPSG:4326", "count": PAGINA, "startIndex": inizio})
-        if r is None:
+        feat = pagina(strato, inizio, PAGINA)
+        if feat is None:
             return strato, None
-        try:
-            pagina = r.json().get("features", [])
-        except ValueError:
-            print(f"  {strato['nome']}: risposta non JSON")
-            return strato, None
-        elementi.extend(pagina)
-        if len(pagina) < PAGINA:
+        for e in feat:
+            g = e.get("geometry")
+            if not g:
+                continue
+            try:
+                geom = shape(g)
+                if not geom.is_valid:
+                    geom = geom.buffer(0)
+            except Exception:  # noqa: BLE001
+                continue
+            if not geom.is_empty:
+                elementi.append((geom, e.get("properties") or {}))
+        n = len(feat)
+        del feat
+        if n < PAGINA:
             return strato, elementi
         inizio += PAGINA
 
 
 def salva(slug, elementi):
-    """GeoJSON compresso; oltre il limite di GitHub diviso in parti."""
+    """GeoJSON compresso scritto un elemento alla volta; oltre il limite di GitHub diviso in parti."""
+    import shapely
     for vecchio in glob.glob(os.path.join(STRATI, f"{slug}.geojson.gz")) + \
             glob.glob(os.path.join(STRATI, f"{slug}_parte*.geojson.gz")):
         os.remove(vecchio)
-    dati = json.dumps({"type": "FeatureCollection", "features": elementi}, ensure_ascii=False,
-                      separators=(",", ":")).encode()
-    compresso = gzip.compress(dati, mtime=0)
-    if len(compresso) <= MAX_FILE:
-        with open(os.path.join(STRATI, f"{slug}.geojson.gz"), "wb") as f:
-            f.write(compresso)
-        return 1
-    parti = len(compresso) // MAX_FILE + 1
-    passo = len(elementi) // parti + 1
-    for k in range(parti):
-        pezzo = json.dumps({"type": "FeatureCollection", "features": elementi[k * passo:(k + 1) * passo]},
-                           ensure_ascii=False, separators=(",", ":")).encode()
-        with open(os.path.join(STRATI, f"{slug}_parte{k + 1}.geojson.gz"), "wb") as f:
-            f.write(gzip.compress(pezzo, mtime=0))
+    parti, k, f, scritti = 0, 0, None, 0
+
+    def apri(n):
+        nome = os.path.join(STRATI, f"{slug}_parte{n}.geojson.gz")
+        g = gzip.GzipFile(nome, "wb", mtime=0)
+        g.write(b'{"type":"FeatureCollection","features":[')
+        return nome, g
+
+    nome, f = apri(1)
+    parti = 1
+    primo = True
+    for geom, prop in elementi:
+        riga = ('{"type":"Feature","properties":' + json.dumps(prop, ensure_ascii=False, separators=(",", ":"))
+                + ',"geometry":' + shapely.to_geojson(geom) + "}").encode()
+        f.write((b"" if primo else b",") + riga)
+        primo = False
+        if f.fileobj.tell() > MAX_FILE:
+            f.write(b"]}")
+            f.close()
+            parti += 1
+            nome, f = apri(parti)
+            primo = True
+    f.write(b"]}")
+    f.close()
+    if parti == 1:  # un solo file: nome senza "_parte1"
+        os.replace(nome, os.path.join(STRATI, f"{slug}.geojson.gz"))
     return parti
-
-
-def geometrie(elementi):
-    out = []
-    for e in elementi:
-        g = e.get("geometry")
-        if not g:
-            continue
-        try:
-            geom = shape(g)
-            if not geom.is_valid:
-                geom = geom.buffer(0)
-        except Exception:
-            continue
-        if not geom.is_empty:
-            out.append(geom)
-    return out
 
 
 def gruppo(nome):
@@ -210,14 +251,15 @@ def gruppo(nome):
     conteggi = defaultdict(lambda: defaultdict(int))  # comune -> tipo -> elementi puntuali/lineari
     riepilogo = []
     t0 = time.time()
-    with ThreadPoolExecutor(max_workers=4) as ex:
-        for strato, elementi in ex.map(scarica, strati):
+    # uno strato alla volta: alcuni (es. boschi della Basilicata) superano i 2 GB di GeoJSON
+    if True:
+        for strato, elementi in map(scarica, strati):
             if not elementi:
                 riepilogo.append((strato["nome"], 0, 0))
                 continue
             slug = re.sub(r"[^a-z0-9]+", "_", strato["nome"].split(":")[-1].lower()).strip("_")
             parti = salva(slug, elementi)
-            geoms = geometrie(elementi)
+            geoms = [g for g, _ in elementi]
             riepilogo.append((strato["nome"], len(elementi), parti))
             print(f"  {strato['tipo']:24} {strato['nome']}: {len(elementi)} elementi ({time.time() - t0:.0f} s)",
                   flush=True)

@@ -145,6 +145,14 @@ MAX_VERTICI = 200_000
 SEMPLIFICA = 0.00001  # gradi, circa 1 m  # pagine più grandi (strati con geometrie enormi) si richiedono più piccole
 
 
+def rss_mb():
+    try:
+        with open("/proc/self/status") as f:
+            return next(int(r.split()[1]) for r in f if r.startswith("VmRSS")) / 1024
+    except (OSError, StopIteration):
+        return 0
+
+
 def pagina(strato, inizio, quanti):
     """Una pagina WFS scaricata su disco; se troppo grande la si divide (il parsing JSON in memoria costa ~7x)."""
     params = {"service": "WFS", "version": "2.0.0", "request": "GetFeature", "typeNames": strato["nome"],
@@ -207,6 +215,7 @@ def scarica(strato):
                 elementi.append((geom, e.get("properties") or {}))
         n = len(feat)
         del feat
+        print(f"  {strato['nome']}: {len(elementi)} elementi, memoria del processo {rss_mb():.0f} MB", flush=True)
         if n < PAGINA:
             return strato, elementi
         inizio += PAGINA

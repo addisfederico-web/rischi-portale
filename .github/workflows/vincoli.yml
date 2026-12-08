@@ -65,7 +65,7 @@ jobs:
         run: |
           # memoria ogni minuto nel registro; il registro viene copiato ogni 2 minuti nel ramo "diagnostica"
           # (se la macchina si spegne di colpo, GitHub perde il registro del passo)
-          ( while true; do sleep 60; echo "[memoria] $(free -m | awk '/Mem:/{print $3" MB usati, "$7" MB disponibili"}')"; done ) >> registro.txt &
+          ( while true; do sleep 60; echo "[memoria] $(free -m | awk '/Mem:/{print $3" MB usati, "$7" MB disponibili"}') $(df -h / | awk 'NR==2{print "disco libero "$4}')" | tee -a registro.txt; done ) &
           (
             gh api "repos/$GITHUB_REPOSITORY/git/refs/heads/diagnostica" >/dev/null 2>&1 || \
               gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/heads/diagnostica -f sha="$GITHUB_SHA" >/dev/null

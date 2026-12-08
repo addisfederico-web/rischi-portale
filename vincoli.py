@@ -128,6 +128,10 @@ def elenco():
         print(f"{g}: {len(ss)} strati")
         for s in ss:
             print(f"   {s['tipo']:24} {s['nome']}")
+    solo = [g.strip() for g in os.environ.get("SOLO", "").split(",") if g.strip()]
+    if solo:
+        strati = {g: v for g, v in strati.items() if g in solo}
+        print(f"Solo: {sorted(strati)}")
     with open("gruppi.json", "w") as f:
         json.dump(strati, f, indent=1)
     if os.environ.get("GITHUB_OUTPUT"):
@@ -295,11 +299,19 @@ def gruppo(nome):
 
 
 def unisci():
+    """Riepilogo nazionale dai risultati per gruppo. I risultati di ogni gruppo restano in dati/vincoli/gruppi/:
+    un gruppo non rielaborato (o fallito) in questa esecuzione mantiene i valori precedenti."""
+    import shutil
+    gruppi_dir = os.path.join(CARTELLA, "gruppi")
+    os.makedirs(gruppi_dir, exist_ok=True)
+    for f in glob.glob(os.path.join("risultati", "**", "vincoli_*.csv"), recursive=True) + \
+            glob.glob(os.path.join("risultati", "**", "strati_*.json"), recursive=True):
+        shutil.copy(f, gruppi_dir)
     r = get(CONFINI)
     nomi = {f["properties"]["PRO_COM_T"]: f["properties"]["COMUNE"] for f in r.json()["features"]} if r else {}
     quote = defaultdict(dict)
     tipi = set()
-    for f in sorted(glob.glob(os.path.join("risultati", "**", "vincoli_*.csv"), recursive=True)):
+    for f in sorted(glob.glob(os.path.join(gruppi_dir, "vincoli_*.csv"))):
         with open(f, encoding="utf-8") as fh:
             for riga in csv.DictReader(fh):
                 cod, tipo = riga["codice_istat"], riga["tipo"]
@@ -318,7 +330,7 @@ def unisci():
             w.writerow([cod, nomi.get(cod, "")] + [quote[cod].get(t, (0.0, 0))[0] for t in tipi]
                        + [quote[cod].get(t, (0.0, 0))[1] for t in tipi])
     strati = []
-    for f in glob.glob(os.path.join("risultati", "**", "strati_*.json"), recursive=True):
+    for f in glob.glob(os.path.join(gruppi_dir, "strati_*.json")):
         strati += json.load(open(f))
     with open(os.path.join(CARTELLA, "strati.csv"), "w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)

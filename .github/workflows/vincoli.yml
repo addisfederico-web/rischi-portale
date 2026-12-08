@@ -7,6 +7,11 @@ on:
   schedule:
     - cron: "29 5 5 1,4,7,10 *"
   workflow_dispatch:
+    inputs:
+      solo:
+        description: "Solo questi gruppi (separati da virgola, es. basilicata); vuoto = tutti"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -28,6 +33,8 @@ jobs:
           python-version: "3.11"
       - run: pip install requests shapely
       - id: elenco
+        env:
+          SOLO: ${{ inputs.solo }}
         run: python vincoli.py --elenco
       - uses: actions/upload-artifact@v5
         with:
@@ -52,7 +59,11 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           name: gruppi
-      - run: python vincoli.py --gruppo ${{ matrix.gruppo }}
+      - name: Scarica ed elabora (${{ matrix.gruppo }})
+        run: |
+          # memoria libera ogni minuto nel registro (alcuni strati sono di diversi GB)
+          ( while true; do sleep 60; echo "[memoria] $(free -m | awk '/Mem:/{print $3" MB usati, "$7" MB disponibili"}')"; done ) &
+          python vincoli.py --gruppo ${{ matrix.gruppo }}
       - uses: actions/upload-artifact@v5
         with:
           name: vincoli-${{ matrix.gruppo }}
@@ -89,12 +100,12 @@ jobs:
         run: |
           gh release view vincoli-sitap >/dev/null 2>&1 || gh release create vincoli-sitap --title "Vincoli SITAP (strati completi)" \
             --notes "Strati dei vincoli paesaggistici e culturali scaricati dal SITAP del Ministero della Cultura (GeoJSON compresso, WGS84). Aggiornati dal workflow vincoli.yml."
-          gh release upload vincoli-sitap strati/*.geojson.gz --clobber
+          ls strati/*.geojson.gz >/dev/null 2>&1 && gh release upload vincoli-sitap strati/*.geojson.gz --clobber || echo "Nessuno strato nuovo"
       - name: Salva i riepiloghi
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add dati/vincoli/vincoli_comuni.csv dati/vincoli/strati.csv
+          git add dati/vincoli/vincoli_comuni.csv dati/vincoli/strati.csv dati/vincoli/gruppi
           if git diff --cached --quiet; then
             echo "Nessun dato nuovo"
             exit 0

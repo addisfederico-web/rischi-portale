@@ -153,8 +153,12 @@ def rss_mb():
         return 0
 
 
+TROPPO_GRANDE = object()
+
+
 def pagina(strato, inizio, quanti):
-    """Una pagina WFS scaricata su disco; se troppo grande la si divide (il parsing JSON in memoria costa ~7x)."""
+    """Una richiesta WFS. Restituisce gli elementi (dizionari GeoJSON), TROPPO_GRANDE se la risposta supera
+    MAX_PAGINA_BYTE (va divisa) o None in caso di errore definitivo."""
     params = {"service": "WFS", "version": "2.0.0", "request": "GetFeature", "typeNames": strato["nome"],
               "outputFormat": "application/json", "srsName": "EPSG:4326", "count": quanti, "startIndex": inizio}
     for t in range(5):
@@ -165,23 +169,9 @@ def pagina(strato, inizio, quanti):
                 for c in r.iter_content(1 << 20):
                     byte += len(c)
                     if byte > MAX_PAGINA_BYTE and quanti > 1:
-                        break
+                        return TROPPO_GRANDE
                     parti.append(c)
-                else:
-                    return json.loads(b"".join(parti)).get("features", [])
-            # pagina troppo grande: due metà
-            meta = max(1, quanti // 4)
-            print(f"  {strato['nome']}: pagina oltre {MAX_PAGINA_BYTE // 1_000_000} MB, la divido ({quanti} -> {meta})",
-                  flush=True)
-            out = []
-            for k in range(inizio, inizio + quanti, meta):
-                sotto = pagina(strato, k, meta)
-                if sotto is None:
-                    return None
-                out.extend(sotto)
-                if len(sotto) < meta:
-                    break
-            return out
+            return json.loads(b"".join(parti)).get("features", [])
         except (requests.RequestException, ValueError) as e:
             if t == 4:
                 print(f"  errore definitivo {strato['nome']} da {inizio}: {e}")
@@ -189,36 +179,59 @@ def pagina(strato, inizio, quanti):
             time.sleep(10 * (t + 1))
 
 
+def in_geometrie(feat):
+    """Dizionari GeoJSON -> (geometria shapely, proprietà), subito: i dizionari occupano ~7 volte il testo."""
+    out = []
+    for e in feat:
+        g = e.get("geometry")
+        if not g:
+            continue
+        try:
+            geom = shape(g)
+            # alcuni strati hanno poligoni con milioni di vertici (boschi della Basilicata: 105 MB per un
+            # solo elemento): semplificati a ~1 m, irrilevante per le quote
+            if shapely.get_num_coordinates(geom) > MAX_VERTICI:
+                geom = shapely.simplify(geom, SEMPLIFICA, preserve_topology=True)
+            if not geom.is_valid:
+                geom = shapely.make_valid(geom)
+        except Exception:  # noqa: BLE001
+            continue
+        if not geom.is_empty:
+            out.append((geom, e.get("properties") or {}))
+    return out
+
+
 def scarica(strato):
-    """Elementi dello strato come (geometria shapely, proprietà): niente GeoJSON intero in memoria."""
-    elementi, inizio = [], 0
-    while True:
-        feat = pagina(strato, inizio, PAGINA)
+    """Elementi dello strato come (geometria shapely, proprietà). Le pagine troppo grandi si dividono e ogni
+    pezzo si converte subito: in memoria non resta mai il GeoJSON di più di una pagina."""
+    elementi = []
+    da_fare = [(0, PAGINA, True)]  # (inizio, quanti, ultima pagina dello strato?)
+    while da_fare:
+        inizio, quanti, aperta = da_fare.pop(0)
+        feat = pagina(strato, inizio, quanti)
         if feat is None:
             return strato, None
-        for e in feat:
-            g = e.get("geometry")
-            if not g:
-                continue
-            try:
-                geom = shape(g)
-                # alcuni strati hanno poligoni con milioni di vertici (boschi della Basilicata: 105 MB per un
-                # solo elemento): semplificati a ~1 m, irrilevante per le quote, altrimenti la correzione e
-                # le intersezioni con i comuni esauriscono la memoria
-                if shapely.get_num_coordinates(geom) > MAX_VERTICI:
-                    geom = shapely.simplify(geom, SEMPLIFICA, preserve_topology=True)
-                if not geom.is_valid:
-                    geom = shapely.make_valid(geom)
-            except Exception:  # noqa: BLE001
-                continue
-            if not geom.is_empty:
-                elementi.append((geom, e.get("properties") or {}))
+        if feat is TROPPO_GRANDE:
+            meta = max(1, quanti // 4)
+            print(f"  {strato['nome']}: pagina da {inizio} oltre {MAX_PAGINA_BYTE // 1_000_000} MB, "
+                  f"la divido ({quanti} -> {meta})", flush=True)
+            pezzi = [(k, min(meta, inizio + quanti - k), False) for k in range(inizio, inizio + quanti, meta)]
+            if aperta:  # dopo l'ultimo pezzo lo strato può continuare
+                pezzi.append((inizio + quanti, PAGINA, True))
+            da_fare = pezzi + da_fare
+            continue
         n = len(feat)
+        elementi.extend(in_geometrie(feat))
         del feat
         print(f"  {strato['nome']}: {len(elementi)} elementi, memoria del processo {rss_mb():.0f} MB", flush=True)
-        if n < PAGINA:
-            return strato, elementi
-        inizio += PAGINA
+        if n < quanti:
+            # pagina incompleta: lo strato è finito, i pezzi successivi già in coda sarebbero vuoti
+            da_fare = [d for d in da_fare if d[0] < inizio]
+            if aperta:
+                break
+        elif aperta:
+            da_fare.insert(0, (inizio + quanti, PAGINA, True))
+    return strato, elementi
 
 
 def salva(slug, elementi):
